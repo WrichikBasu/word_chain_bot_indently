@@ -568,7 +568,8 @@ The chain has **not** been broken. {continuation}''', discord.AllowedMentions.no
     # ---------------------------------------------------------------------------------------------------------------
 
     @staticmethod
-    async def query_wiktionary_titles(session: ClientSession, word: str, language_code: str) -> list[str] | None:
+    async def query_wiktionary_titles(session: ClientSession, word: str, language_code: str,
+                                      restrict_to_language: Language | None = None) -> list[str] | None:
         """
         Queries the Wiktionary API of the given language for the titles of all pages matching the given word,
         regardless of capitalization.
@@ -576,6 +577,7 @@ The chain has **not** been broken. {continuation}''', discord.AllowedMentions.no
         Wiktionary page titles are case-sensitive, so the common capitalizations are looked up as exact titles.
         Other capitalizations (e.g. with capitals inside the word) are covered by the prefix search, which is
         case-insensitive, but only returns a limited number of results in an order we cannot influence.
+        When restricted to a language, prefix search is not used, because it does not return category information.
 
         Parameters
         ----------
@@ -585,6 +587,8 @@ The chain has **not** been broken. {continuation}''', discord.AllowedMentions.no
             The word to be searched for.
         language_code : str
             The code of the Wiktionary to search in.
+        restrict_to_language : Language | None
+            Restrict results to be of this language
 
         Returns
         -------
@@ -592,6 +596,17 @@ The chain has **not** been broken. {continuation}''', discord.AllowedMentions.no
             The titles of the existing pages matching the word, or None if the query failed.
         """
         variants: list[str] = list(dict.fromkeys([word, word.lower(), word.capitalize(), word.upper()]))
+
+        extra_search_params: dict[str, str] = {} if not restrict_to_language else {
+            'prop': 'categories',
+            'clcategories': '|'.join(
+                [
+                    f'Category:{restrict_to_language.display_name} lemmas',
+                    f'Category:{restrict_to_language.display_name} non-lemma forms'
+                ]
+            ),
+            'cllimit': 'max'
+        }
 
         url: str = f"https://{language_code}.wiktionary.org/w/api.php"
         params: dict = {
@@ -603,7 +618,8 @@ The chain has **not** been broken. {continuation}''', discord.AllowedMentions.no
             "pssearch": word,
             "psnamespace": "0",
             "pslimit": "7",
-            "psprofile": "strict"
+            "psprofile": "strict",
+            **extra_search_params
         }
 
         try:
@@ -617,9 +633,13 @@ The chain has **not** been broken. {continuation}''', discord.AllowedMentions.no
                     logger.error(f'Received error from {language_code} Wiktionary API query: {data["error"]}')
                     return None
 
-                titles: list[str] = [page['title'] for page in data['query']['pages'] if not page.get('missing', False)]
-                titles += [match['title'] for match in data['query']['prefixsearch']
-                           if match['title'].lower() == word.lower()]
+                titles: list[str] = [page['title'] for page in data['query']['pages']
+                                     if not page.get('missing', False) and (not restrict_to_language or page.get('categories'))]
+                if not restrict_to_language:
+                    # prefix search results carry no categories, so they can only be used for unrestricted lookups
+                    titles += [match['title'] for match in data['query']['prefixsearch']
+                               if match['title'].lower() == word.lower()]
+
                 return list(dict.fromkeys(titles))
 
         except TimeoutError:
@@ -637,6 +657,9 @@ The chain has **not** been broken. {continuation}''', discord.AllowedMentions.no
         """
         Queries the Wiktionary API of each given language in parallel to find the given word.
 
+        Languages with alternative lookup languages are additionally looked up in the Wiktionaries of those, restricted
+        to entries of the original language.
+
         Parameters
         ----------
         word : str
@@ -647,22 +670,39 @@ The chain has **not** been broken. {continuation}''', discord.AllowedMentions.no
         Returns
         -------
         dict[Language, ApiResponse]
-            For each language the result of its query.
+            For each language the combined result of its queries.
         """
         headers: dict = {
             "User-Agent": USER_AGENT
         }
 
-        async def fetch(s: ClientSession, language: Language) -> ApiResponse:
-            titles: list[str] | None = await CommonCog.query_wiktionary_titles(s, word, language.value.code)
+        # (original language, code of the Wiktionary to query, language to restrict the results to)
+        lookups: list[tuple[Language, str, Language | None]] = [
+            lookup
+            for language in languages
+            for lookup in [
+                (language, language.value.code, None),
+                *((language, alternative.value.code, language) for alternative in language.alternative_lookup_languages)
+            ]
+        ]
+
+        async def fetch(s: ClientSession, wiki_code: str, restrict_to_language: Language | None) -> ApiResponse:
+            titles: list[str] | None = await CommonCog.query_wiktionary_titles(s, word, wiki_code, restrict_to_language)
             if titles is None:
                 return ApiResponse.ERROR
             return ApiResponse.WORD_EXISTS if titles else ApiResponse.WORD_DOESNT_EXIST
 
         async with aiohttp.ClientSession(headers=headers, timeout=ClientTimeout(total=5)) as session:
-            responses = await asyncio.gather(*(fetch(session, language) for language in languages))
+            responses = await asyncio.gather(
+                *(fetch(session, wiki_code, restrict_to_language) for _, wiki_code, restrict_to_language in lookups)
+            )
 
-        return dict(zip(languages, responses))
+        # existing in any lookup of a language wins, otherwise an error makes the result of that language unreliable
+        priority: list[ApiResponse] = [ApiResponse.WORD_EXISTS, ApiResponse.ERROR, ApiResponse.WORD_DOESNT_EXIST]
+        result: dict[Language, ApiResponse] = {}
+        for (language, _, _), response in zip(lookups, responses):
+            result[language] = min(result.get(language, response), response, key=priority.index)
+        return result
 
     # ---------------------------------------------------------------------------------------------------------------
 

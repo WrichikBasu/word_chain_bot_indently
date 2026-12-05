@@ -52,6 +52,7 @@ class LanguageInfo(BaseModel):
     code_long: str = Field(max_length=3, min_length=3) # set 3 ISO-639-3
     allowed_word_regex: str
     has_capitalized_common_nouns: bool = Field(default=False)
+    alternative_lookup_codes: list[str] = Field(default_factory=list)
     first_token_scores: dict[GameMode, defaultdict[str, float]] = Field(default=DEFAULT_FIRST_TOKEN_SCORES)
     score_threshold: dict[GameMode, float] = Field(default={
         GameMode.NORMAL: DEFAULT_THRESHOLD_NORMAL,
@@ -122,7 +123,7 @@ class Language(Enum):
     NORWEGIAN = LanguageInfo(code='no', code_long="nor", allowed_word_regex=NN_REGEX, first_token_scores=NO_FIRST_TOKEN_SCORES)
     SWEDISH = LanguageInfo(code='sv', code_long="swe", allowed_word_regex=SV_REGEX, first_token_scores=SV_FIRST_TOKEN_SCORES)
     ICELANDIC = LanguageInfo(code='is', code_long="isl", allowed_word_regex=IS_REGEX, first_token_scores=IS_FIRST_TOKEN_SCORES)
-    FINNISH = LanguageInfo(code='fi', code_long="fin", allowed_word_regex=FI_REGEX, first_token_scores=FI_FIRST_TOKEN_SCORES)
+    FINNISH = LanguageInfo(code='fi', code_long="fin", allowed_word_regex=FI_REGEX, first_token_scores=FI_FIRST_TOKEN_SCORES, alternative_lookup_codes=['en'])
     POLISH = LanguageInfo(code='pl', code_long="pol", allowed_word_regex=PL_REGEX, first_token_scores=PL_FIRST_TOKEN_SCORES)
     CZECH = LanguageInfo(code='cs', code_long="ces", allowed_word_regex=CS_REGEX, first_token_scores=CS_FIRST_TOKEN_SCORES)
     SLOVAK = LanguageInfo(code='sk', code_long="slk", allowed_word_regex=SK_REGEX, first_token_scores=SK_FIRST_TOKEN_SCORES)
@@ -171,3 +172,15 @@ class Language(Enum):
         :return: display name of enum member
         """
         return '-'.join([p.capitalize() for p in self.name.split('_')])
+
+    @property
+    def alternative_lookup_languages(self):
+        """
+        Some languages have a limited corpus, but some missing words might appear in foreign language corpora. Those are
+        usually composite words, that are constructed from words that already exist in the corpus, but the composite is
+        not. In some cases, such composite words might exist in a different corpus, e.g. in the English one, because the
+        English Wiktionary also contains many foreign words, that do not even appear in the actual languages Wiktionary
+        itself.
+        :return: collection of languages for an alternative validity lookup
+        """
+        return [Language.from_language_code(code) for code in self.value.alternative_lookup_codes]
