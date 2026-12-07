@@ -657,8 +657,9 @@ The chain has **not** been broken. {continuation}''', discord.AllowedMentions.no
         """
         Queries the Wiktionary API of each given language in parallel to find the given word.
 
-        Languages with alternative lookup languages are additionally looked up in the Wiktionaries of those, restricted
-        to entries of the original language.
+        If the word is not found in the Wiktionary of a language (or that query fails), the Wiktionaries of its
+        alternative lookup languages are queried one after another, restricted to entries of the original language,
+        until the word is found.
 
         Parameters
         ----------
@@ -676,33 +677,27 @@ The chain has **not** been broken. {continuation}''', discord.AllowedMentions.no
             "User-Agent": USER_AGENT
         }
 
-        # (original language, code of the Wiktionary to query, language to restrict the results to)
-        lookups: list[tuple[Language, str, Language | None]] = [
-            lookup
-            for language in languages
-            for lookup in [
-                (language, language.value.code, None),
-                *((language, alternative.value.code, language) for alternative in language.alternative_lookup_languages)
-            ]
-        ]
-
         async def fetch(s: ClientSession, wiki_code: str, restrict_to_language: Language | None) -> ApiResponse:
             titles: list[str] | None = await CommonCog.query_wiktionary_titles(s, word, wiki_code, restrict_to_language)
             if titles is None:
                 return ApiResponse.ERROR
             return ApiResponse.WORD_EXISTS if titles else ApiResponse.WORD_DOESNT_EXIST
 
-        async with aiohttp.ClientSession(headers=headers, timeout=ClientTimeout(total=5)) as session:
-            responses = await asyncio.gather(
-                *(fetch(session, wiki_code, restrict_to_language) for _, wiki_code, restrict_to_language in lookups)
-            )
+        async def lookup(s: ClientSession, language: Language) -> ApiResponse:
+            response: ApiResponse = await fetch(s, language.value.code, None)
+            for alternative in language.alternative_lookup_languages:
+                if response == ApiResponse.WORD_EXISTS:
+                    break
+                # an error so far makes the result unreliable, unless an alternative lookup finds the word
+                alternative_response: ApiResponse = await fetch(s, alternative.value.code, language)
+                if alternative_response != ApiResponse.WORD_DOESNT_EXIST:
+                    response = alternative_response
+            return response
 
-        # existing in any lookup of a language wins, otherwise an error makes the result of that language unreliable
-        priority: list[ApiResponse] = [ApiResponse.WORD_EXISTS, ApiResponse.ERROR, ApiResponse.WORD_DOESNT_EXIST]
-        result: dict[Language, ApiResponse] = {}
-        for (language, _, _), response in zip(lookups, responses):
-            result[language] = min(result.get(language, response), response, key=priority.index)
-        return result
+        async with aiohttp.ClientSession(headers=headers, timeout=ClientTimeout(total=5)) as session:
+            responses = await asyncio.gather(*(lookup(session, language) for language in languages))
+
+        return dict(zip(languages, responses))
 
     # ---------------------------------------------------------------------------------------------------------------
 
