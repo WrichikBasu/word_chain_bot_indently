@@ -17,7 +17,7 @@ def build_regex(start_group: str, middle_group: str, end_group: str) -> str:
     return rf'^({start_group})({middle_group})*({end_group})$'
 
 
-EN_REGEX: str = build_regex('[a-z]', '[-]|[a-z]', '[a-z]')
+ASCII_REGEX: str = build_regex('[a-z]', '[-]|[a-z]', '[a-z]')
 FR_REGEX: str = build_regex('[a-zàâæçéèêîôœ]', '[-]|[a-zàâæçéèêëîïôœùûüÿ]', '[a-zàâæçéèêëîïôœùûüÿ]')
 DE_REGEX: str = build_regex('[a-zäöü]', '[-]|[a-zäöüß]', '[a-zäöüß]')
 NL_REGEX: str = build_regex('[a-záéíóú]', '[-]|[a-záéíóúèëïöüç]', '[a-záéíóúèëïöü]')
@@ -37,22 +37,26 @@ HU_REGEX: str = build_regex('[a-záéíóöőúüű]', '[-]|[a-záéíóöőúü
 RO_REGEX: str = build_regex('[a-zăâîșț]', '[-]|[a-zăâîșț]', '[a-zăâîșț]')
 TR_REGEX: str = build_regex('[a-zâçğıîöşûü]', '[-]|[a-zâçğıîöşûü]', '[a-zâçğıîöşûü]')
 
-DEFAULT_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = {
-    GameMode.NORMAL: defaultdict(lambda: 1.0),
-    GameMode.HARD: defaultdict(lambda: 1.0)
-}
-
 LANGUAGES_DIRECTORY = Path('languages')
 DEFAULT_THRESHOLD_NORMAL = 0.005
 DEFAULT_THRESHOLD_HARD = 0.05
+REJECTED_TOKEN_SCORE = 0.0
+AVERAGE_TOKEN_SCORE = 1.0
 
+DEFAULT_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = {
+    GameMode.NORMAL: defaultdict(lambda: AVERAGE_TOKEN_SCORE),
+    GameMode.HARD: defaultdict(lambda: AVERAGE_TOKEN_SCORE),
+}
 
 class LanguageInfo(BaseModel):
     code: str = Field(max_length=2, min_length=2) # set 1 ISO-639-1
     code_long: str = Field(max_length=3, min_length=3) # set 3 ISO-639-3
     allowed_word_regex: str
     has_capitalized_common_nouns: bool = Field(default=False)
-    first_token_scores: dict[GameMode, defaultdict[str, float]] = Field(default=DEFAULT_FIRST_TOKEN_SCORES)
+    alternative_lookup_codes: list[str] = Field(default_factory=list)
+    first_token_scores: dict[GameMode, defaultdict[str, float]] = Field(
+        default_factory=lambda data: load_token_scores_from_json(data['code'])
+    )
     score_threshold: dict[GameMode, float] = Field(default={
         GameMode.NORMAL: DEFAULT_THRESHOLD_NORMAL,
         GameMode.HARD: DEFAULT_THRESHOLD_HARD
@@ -68,7 +72,7 @@ def load_token_scores_from_json(language_code: str) -> dict[GameMode, defaultdic
                 assert isinstance(content, dict)
 
                 return {
-                    game_mode: defaultdict(lambda: 0.0, content[str(game_mode.value)]) for game_mode in GameMode
+                    game_mode: defaultdict(lambda: REJECTED_TOKEN_SCORE, content[str(game_mode.value)]) for game_mode in GameMode
                 }
         else:
             logger.warning(f'token score file {file_path} not found, using default scores as fallback')
@@ -82,57 +86,34 @@ def load_token_scores_from_json(language_code: str) -> dict[GameMode, defaultdic
         }
 
 
-EN_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('en')
-FR_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('fr')
-DE_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('de')
-NL_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('nl')
-ES_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('es')
-PT_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('pt')
-IT_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('it')
-DA_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('da')
-NO_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('no')
-SV_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('sv')
-IS_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('is')
-FI_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('fi')
-PL_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('pl')
-CS_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('cs')
-SK_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('sk')
-SL_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('sl')
-HR_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('hr')
-BS_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('bs')
-SH_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('sh')
-HU_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('hu')
-RO_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('ro')
-TR_FIRST_TOKEN_SCORES: dict[GameMode, defaultdict[str, float]] = load_token_scores_from_json('tr')
-
-
 class Language(Enum):
     """
     An enumeration of the languages supported by the bot.
     """
     # Latin script
-    ENGLISH = LanguageInfo(code="en", code_long="eng", allowed_word_regex=EN_REGEX, first_token_scores=EN_FIRST_TOKEN_SCORES)
-    FRENCH = LanguageInfo(code='fr', code_long="fra", allowed_word_regex=FR_REGEX, first_token_scores=FR_FIRST_TOKEN_SCORES)
-    GERMAN = LanguageInfo(code='de', code_long="deu", allowed_word_regex=DE_REGEX, first_token_scores=DE_FIRST_TOKEN_SCORES, has_capitalized_common_nouns=True)
-    DUTCH = LanguageInfo(code='nl', code_long="nld", allowed_word_regex=NL_REGEX, first_token_scores=NL_FIRST_TOKEN_SCORES)
-    SPANISH = LanguageInfo(code='es', code_long="spa", allowed_word_regex=ES_REGEX, first_token_scores=ES_FIRST_TOKEN_SCORES)
-    PORTUGUESE = LanguageInfo(code='pt', code_long="por", allowed_word_regex=PT_REGEX, first_token_scores=PT_FIRST_TOKEN_SCORES)
-    ITALIAN = LanguageInfo(code='it', code_long="ita", allowed_word_regex=IT_REGEX, first_token_scores=IT_FIRST_TOKEN_SCORES)
-    DANISH = LanguageInfo(code='da', code_long="dan", allowed_word_regex=NN_REGEX, first_token_scores=DA_FIRST_TOKEN_SCORES)
-    NORWEGIAN = LanguageInfo(code='no', code_long="nor", allowed_word_regex=NN_REGEX, first_token_scores=NO_FIRST_TOKEN_SCORES)
-    SWEDISH = LanguageInfo(code='sv', code_long="swe", allowed_word_regex=SV_REGEX, first_token_scores=SV_FIRST_TOKEN_SCORES)
-    ICELANDIC = LanguageInfo(code='is', code_long="isl", allowed_word_regex=IS_REGEX, first_token_scores=IS_FIRST_TOKEN_SCORES)
-    FINNISH = LanguageInfo(code='fi', code_long="fin", allowed_word_regex=FI_REGEX, first_token_scores=FI_FIRST_TOKEN_SCORES)
-    POLISH = LanguageInfo(code='pl', code_long="pol", allowed_word_regex=PL_REGEX, first_token_scores=PL_FIRST_TOKEN_SCORES)
-    CZECH = LanguageInfo(code='cs', code_long="ces", allowed_word_regex=CS_REGEX, first_token_scores=CS_FIRST_TOKEN_SCORES)
-    SLOVAK = LanguageInfo(code='sk', code_long="slk", allowed_word_regex=SK_REGEX, first_token_scores=SK_FIRST_TOKEN_SCORES)
-    SLOVENE = LanguageInfo(code='sl', code_long="slv", allowed_word_regex=SL_REGEX, first_token_scores=SL_FIRST_TOKEN_SCORES)
-    CROATIAN = LanguageInfo(code='hr', code_long="hrv", allowed_word_regex=SS_REGEX, first_token_scores=HR_FIRST_TOKEN_SCORES)
-    BOSNIAN = LanguageInfo(code='bs', code_long="bos", allowed_word_regex=SS_REGEX, first_token_scores=BS_FIRST_TOKEN_SCORES)
-    SERBO_CROATIAN = LanguageInfo(code='sh', code_long="hbs", allowed_word_regex=SS_REGEX, first_token_scores=SH_FIRST_TOKEN_SCORES)
-    HUNGARIAN = LanguageInfo(code='hu', code_long="hun", allowed_word_regex=HU_REGEX, first_token_scores=HU_FIRST_TOKEN_SCORES)
-    ROMANIAN = LanguageInfo(code='ro', code_long="ron", allowed_word_regex=RO_REGEX, first_token_scores=RO_FIRST_TOKEN_SCORES)
-    TURKISH = LanguageInfo(code='tr', code_long="tur", allowed_word_regex=TR_REGEX, first_token_scores=TR_FIRST_TOKEN_SCORES)
+    ENGLISH = LanguageInfo(code='en', code_long='eng', allowed_word_regex=ASCII_REGEX)
+    FRENCH = LanguageInfo(code='fr', code_long='fra', allowed_word_regex=FR_REGEX)
+    GERMAN = LanguageInfo(code='de', code_long='deu', allowed_word_regex=DE_REGEX, has_capitalized_common_nouns=True)
+    DUTCH = LanguageInfo(code='nl', code_long='nld', allowed_word_regex=NL_REGEX)
+    SPANISH = LanguageInfo(code='es', code_long='spa', allowed_word_regex=ES_REGEX)
+    PORTUGUESE = LanguageInfo(code='pt', code_long='por', allowed_word_regex=PT_REGEX)
+    ITALIAN = LanguageInfo(code='it', code_long='ita', allowed_word_regex=IT_REGEX)
+    DANISH = LanguageInfo(code='da', code_long='dan', allowed_word_regex=NN_REGEX)
+    NORWEGIAN = LanguageInfo(code='no', code_long='nor', allowed_word_regex=NN_REGEX)
+    SWEDISH = LanguageInfo(code='sv', code_long='swe', allowed_word_regex=SV_REGEX)
+    ICELANDIC = LanguageInfo(code='is', code_long='isl', allowed_word_regex=IS_REGEX)
+    FINNISH = LanguageInfo(code='fi', code_long='fin', allowed_word_regex=FI_REGEX, alternative_lookup_codes=['en'])
+    POLISH = LanguageInfo(code='pl', code_long='pol', allowed_word_regex=PL_REGEX)
+    CZECH = LanguageInfo(code='cs', code_long='ces', allowed_word_regex=CS_REGEX)
+    SLOVAK = LanguageInfo(code='sk', code_long='slk', allowed_word_regex=SK_REGEX)
+    SLOVENE = LanguageInfo(code='sl', code_long='slv', allowed_word_regex=SL_REGEX)
+    CROATIAN = LanguageInfo(code='hr', code_long='hrv', allowed_word_regex=SS_REGEX)
+    BOSNIAN = LanguageInfo(code='bs', code_long='bos', allowed_word_regex=SS_REGEX)
+    SERBO_CROATIAN = LanguageInfo(code='sh', code_long='hbs', allowed_word_regex=SS_REGEX)
+    HUNGARIAN = LanguageInfo(code='hu', code_long='hun', allowed_word_regex=HU_REGEX)
+    ROMANIAN = LanguageInfo(code='ro', code_long='ron', allowed_word_regex=RO_REGEX)
+    TURKISH = LanguageInfo(code='tr', code_long='tur', allowed_word_regex=TR_REGEX)
+    INDONESIAN = LanguageInfo(code='id', code_long='ind', allowed_word_regex=ASCII_REGEX)
 
     @classmethod
     def from_language_code(cls, code: str):
@@ -171,3 +152,15 @@ class Language(Enum):
         :return: display name of enum member
         """
         return '-'.join([p.capitalize() for p in self.name.split('_')])
+
+    @property
+    def alternative_lookup_languages(self):
+        """
+        Some languages have a limited corpus, but some missing words might appear in foreign language corpora. Those are
+        usually composite words, that are constructed from words that already exist in the corpus, but the composite is
+        not. In some cases, such composite words might exist in a different corpus, e.g. in the English one, because the
+        English Wiktionary also contains many foreign words, that do not even appear in the actual languages Wiktionary
+        itself.
+        :return: collection of languages for an alternative validity lookup
+        """
+        return [Language.from_language_code(code) for code in self.value.alternative_lookup_codes]
